@@ -8,6 +8,8 @@ const OUTRO = 2; // seconds the finished tree holds/breathes at the end (v1.2)
 const TOTAL_DURATION = DURATION + OUTRO;
 const MAX_NODES = 380;
 const LABEL_FADE_SECS = 1.8; // file label lifetime after spawn/modify (v1.2)
+const LABEL_COLLISION_PAD = 6; // px breathing room between label boxes
+const BOTTOM_SAFE_EXTRA = 52; // extra px above the commit ticker (micro-polish)
 
 const LANG_COLORS = {
   JavaScript: "#f7df1e", TypeScript: "#3178c6", HTML: "#ff7b3f", CSS: "#4da3ff",
@@ -345,7 +347,7 @@ function pickLabels(candidates) {
     const offsets = c.priority === 0 ? [0] : [0, -17, 17, -34, 34];
     for (const dy of offsets) {
       const rect = { x: c.x, y: c.y + dy, w: c.w, h: c.h };
-      if (!accepted.some(a => rectsOverlap(rect, a.rect, 2))) {
+      if (!accepted.some(a => rectsOverlap(rect, a.rect, LABEL_COLLISION_PAD))) {
         accepted.push(Object.assign({}, c, { dy, rect }));
         break;
       }
@@ -364,6 +366,26 @@ function labelAlpha(ageSecs) {
   return 1;
 }
 
+/* A node exists on screen only from its spawn frame onward. Before
+   that it must not draw a node, edge, pulse or label anywhere —
+   not even a stray at the canvas edge at 00:00. */
+function isSpawned(node, progress) {
+  return !!node && typeof node.spawnAt === "number" && node.spawnAt <= progress;
+}
+
+/* Language-bar order: biggest share first, "Other" always last even
+   when its share beats a named language. */
+function sortedLanguageEntries(languages, limit) {
+  const entries = Object.entries(languages || {})
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => {
+      if (a[0] === "Other") return 1;
+      if (b[0] === "Other") return -1;
+      return (b[1] - a[1]) || a[0].localeCompare(b[0]);
+    });
+  return limit ? entries.slice(0, limit) : entries;
+}
+
 function commitIndexAtProgress(commits, progress) {
   if (!commits || !commits.length) return -1;
   return Math.min(commits.length - 1, Math.floor(progress * commits.length));
@@ -378,7 +400,7 @@ function sceneStatsAt(nodes, commits, progress) {
     if (n.type !== "file") continue;
     const count = n.clusterCount || 1;
     totalFiles += count;
-    if (n.spawnAt <= progress) {
+    if (isSpawned(n, progress)) {
       filesShown += count;
       languages[n.lang] = (languages[n.lang] || 0) + count;
     }
@@ -435,7 +457,10 @@ function hudLayout(W, H, portrait) {
   return {
     m, titleY, titleH, barY, tickerY,
     topSafe: titleY + titleH + 16,
-    bottomSafe: H - tickerY + 14,
+    // +52px over the old margin: lower nodes/labels (assets,
+    // theme_controller.dart…) must never touch or clip behind the
+    // commit ticker bar in either aspect.
+    bottomSafe: H - tickerY + 14 + BOTTOM_SAFE_EXTRA,
     leftSafe: Math.round(W * 0.09),
     rightSafe: Math.round(W * 0.09)
   };
@@ -449,7 +474,8 @@ if (typeof module !== "undefined" && module.exports) {
     OUTRO, TOTAL_DURATION, LABEL_FADE_SECS, fitText, isBoilerplatePath,
     filterBoilerplate, rectsOverlap, pickLabels, labelAlpha,
     commitIndexAtProgress, sceneStatsAt, planCommitPulses, hudLayout,
-    relaxLayout, leafWeight
+    relaxLayout, leafWeight, isSpawned, sortedLanguageEntries,
+    LABEL_COLLISION_PAD, BOTTOM_SAFE_EXTRA
   };
 }
 
@@ -754,7 +780,7 @@ function draw(now) {
   // toggle/aspect changes so a jump can never leave nodes under the HUD.
   let minX = -70, maxX = 70, minY = -70, maxY = 70;
   for (const n of state.nodes) {
-    if (n.spawnAt <= sp) {
+    if (isSpawned(n, sp)) {
       if (n.x < minX) minX = n.x; if (n.x > maxX) maxX = n.x;
       if (n.y < minY) minY = n.y; if (n.y > maxY) maxY = n.y;
     }
@@ -788,7 +814,7 @@ function draw(now) {
 
   // screen positions once per frame (edges, pulses, nodes, labels share them)
   for (const n of state.nodes) {
-    if (n.spawnAt > sp) { n._sx = null; continue; }
+    if (!isSpawned(n, sp)) { n._sx = null; n._sy = null; n._age = 0; continue; }
     const p = toScreen(n);
     n._sx = p.x; n._sy = p.y;
     n._age = Math.min(1, (sp - n.spawnAt) / 0.035);
@@ -800,7 +826,8 @@ function draw(now) {
   // edges
   ctx.lineCap = "round";
   for (const n of state.nodes) {
-    if (!n.parent || n._sx == null || n.parent._sx == null) continue;
+    if (!n.parent || !isSpawned(n, sp) || !isSpawned(n.parent, sp) ||
+        n._sx == null || n.parent._sx == null) continue;
     const mx = n.parent._sx + (n._sx - n.parent._sx) * easeOut(n._age);
     const my = n.parent._sy + (n._sy - n.parent._sy) * easeOut(n._age);
     ctx.strokeStyle = theme.edge;
@@ -819,7 +846,7 @@ function draw(now) {
   for (const ev of state.commitEvents) {
     const ageSecs = (sp - ev.start) * DURATION;
     if (ageSecs < 0 || ageSecs > 1.6) continue;
-    if (!ev.target || ev.target._sx == null) continue;
+    if (!ev.target || !isSpawned(ev.target, sp) || ev.target._sx == null) continue;
     activePulses.push({ ev, ageSecs });
   }
   for (const { ev, ageSecs } of activePulses.slice(-6)) {
@@ -840,7 +867,7 @@ function draw(now) {
     // energy packet travelling root -> ... -> target along the branch
     const path = [];
     for (let cur = t; cur; cur = cur.parent) path.unshift(cur);
-    if (path.length > 1 && path.every(n => n._sx != null)) {
+    if (path.length > 1 && path.every(n => isSpawned(n, sp) && n._sx != null)) {
       const travel = Math.min(1, ageSecs / 0.75);
       const segs = [];
       let totalLen = 0;
@@ -875,7 +902,7 @@ function draw(now) {
 
   // nodes
   for (const n of state.nodes) {
-    if (n._sx == null) continue;
+    if (!isSpawned(n, sp) || n._sx == null) continue;
     const color = nodeColor(n, theme);
     if (n._age < 1) { // spawn pulse
       ctx.strokeStyle = color; ctx.globalAlpha = (1 - n._age) * 0.8; ctx.lineWidth = 2;
@@ -903,7 +930,7 @@ function draw(now) {
   }
   const candidates = [];
   for (const n of state.nodes) {
-    if (n._sx == null) continue;
+    if (!isSpawned(n, sp) || n._sx == null) continue;
     let priority, alpha;
     if (n.type === "root") { priority = 0; alpha = 1; }
     else if (n.type === "folder" || n.cluster) { priority = 2; alpha = 1; }
@@ -999,8 +1026,7 @@ function drawHud(theme, W, H, portrait, hud, sp) {
 
   // language bar (bottom): driven by files spawned so far, so it grows
   // and rebalances with the timeline and stays right when scrubbing.
-  const langs = Object.entries(stats.languages).filter(([, v]) => v > 0)
-    .sort((a, b) => b[1] - a[1]).slice(0, 7);
+  const langs = sortedLanguageEntries(stats.languages, 7);
   const total = langs.reduce((s, [, v]) => s + v, 0);
   const barY = hud.barY, barH = 14, barW = W - m * 2;
   ctx.fillStyle = "rgba(255,255,255,0.10)";

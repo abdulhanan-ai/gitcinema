@@ -19,13 +19,16 @@ Then export it as a video for LinkedIn, YouTube or Reels.
 - **One-click samples** — or paste any public repo URL (`github.com/owner/project`)
 - **Tree-growth timelapse** — spread-out radial layout with branch separation,
   glowing language-coloured nodes, spawn pulses, and a smooth auto-fit camera
-  that frames the tree inside HUD-safe margins in both aspect ratios
+  that frames the tree inside HUD-safe margins in both aspect ratios, with
+  extra clearance above the commit ticker so lower nodes never clip behind it
 - **Smart labels** — root and folder names stay; file names flash for 1.8s when
-  they spawn or change. A bounding-box collision check every frame means
-  labels never overlap into an unreadable blob
+  they spawn or change, and nothing draws before its spawn frame. A padded
+  bounding-box collision check every frame means labels never overlap into
+  an unreadable blob
 - **Live HUD** — repo name, stars/forks (hidden when zero), live
   `shown/total` file and commit counters, a language bar that grows with the
-  timeline, and a commit ticker truncated by measured pixel width
+  timeline (biggest language first, "Other" last), and a commit ticker
+  truncated by measured pixel width
 - **Edit-commit pulses** — fix/update commits (and commits with no new files)
   send a glowing energy packet from the root to the changed node with an
   expanding ripple ring, so the canvas never sits dead
