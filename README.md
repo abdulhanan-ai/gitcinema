@@ -1,6 +1,6 @@
 # GitCinema 🎬
 
-**Your GitHub repo, as a movie.**
+**Your GitHub repo, as a movie.** · v1.2
 
 [![▶ Live Demo — try GitCinema now](https://img.shields.io/badge/%E2%96%B6_Live_Demo-Try_GitCinema_Now-7c3aed?style=for-the-badge)](https://abdulhanan-ai.github.io/gitcinema/)
 
@@ -17,21 +17,36 @@ Then export it as a video for LinkedIn, YouTube or Reels.
 ## Features
 
 - **One-click samples** — or paste any public repo URL (`github.com/owner/project`)
-- **Tree-growth timelapse** — radial layout, glowing language-coloured nodes,
-  spawn pulses, smooth auto camera that zooms out as the repo grows
-- **Live HUD** — repo name, stars, forks, file/commit counts, language bar,
-  and a commit-message ticker with dates
+- **Tree-growth timelapse** — spread-out radial layout with branch separation,
+  glowing language-coloured nodes, spawn pulses, and a smooth auto-fit camera
+  that frames the tree inside HUD-safe margins in both aspect ratios
+- **Smart labels** — root and folder names stay; file names flash for 1.8s when
+  they spawn or change. A bounding-box collision check every frame means
+  labels never overlap into an unreadable blob
+- **Live HUD** — repo name, stars/forks (hidden when zero), live
+  `shown/total` file and commit counters, a language bar that grows with the
+  timeline, and a commit ticker truncated by measured pixel width
+- **Edit-commit pulses** — fix/update commits (and commits with no new files)
+  send a glowing energy packet from the root to the changed node with an
+  expanding ripple ring, so the canvas never sits dead
+- **Hide Boilerplate** (on by default) — `mipmap-*`/`drawable-*`/`values-*`,
+  `gradle/wrapper`, `.github`, `.vscode`, `.idea`, `node_modules`, `dist`,
+  `build` and lock files step aside so core code takes centre stage.
+  Toggling rebuilds instantly from cached data, no extra API calls
 - **Themes** — Cyber Neon, Minimal Dark, Retro Terminal
 - **Aspect ratios** — 16:9 for LinkedIn/YouTube, 9:16 for Reels/Shorts
-- **Playback controls** — play/pause, timeline scrubber, 1×/2×/5× speed
+- **Playback controls** — play/pause, timeline scrubber, 1×/2×/5× speed.
+  Counters, language bar and pulses are all timeline-driven, so scrubbing
+  backward and forward stays accurate
 - **One-click video export** — recorded in your browser with
-  `canvas.captureStream` + `MediaRecorder` at a tuned bitrate, so a 16-second
-  export lands around 3–5 MB: crisp, and fast to share on mobile/WhatsApp.
-  MP4 when the browser supports it, otherwise WebM (the tool tells you which
-  one you got, with the exact size)
+  `canvas.captureStream` + `MediaRecorder` at 2.5 Mbps, so an export lands
+  around 3–5 MB: crisp, and fast to share on mobile/WhatsApp. Includes a
+  2-second outro hold on the finished tree. MP4 when the browser supports
+  it, otherwise WebM (the tool tells you which one you got, with exact size)
 - **Local folder mode** — private repo or API limit hit? Drop a project
   folder in; files are read locally and never uploaded
-- **Optional soft sound** — subtle spawn blips via Web Audio, off by default
+- **Optional soft sound** — subtle spawn/commit pops via Web Audio, off by
+  default; turn it on before exporting and the pops are mixed into the video
 
 ## How it works (no backend, no paid API)
 

@@ -3,8 +3,11 @@
    100% frontend: GitHub Public REST API + Canvas + MediaRecorder.
    Idea/requirements: Abdul Hanan. Built with AI-assisted development. */
 
-const DURATION = 16; // seconds at 1x
+const DURATION = 16; // seconds of tree growth at 1x
+const OUTRO = 2; // seconds the finished tree holds/breathes at the end (v1.2)
+const TOTAL_DURATION = DURATION + OUTRO;
 const MAX_NODES = 380;
+const LABEL_FADE_SECS = 1.8; // file label lifetime after spawn/modify (v1.2)
 
 const LANG_COLORS = {
   JavaScript: "#f7df1e", TypeScript: "#3178c6", HTML: "#ff7b3f", CSS: "#4da3ff",
@@ -164,26 +167,70 @@ function clusterTree(root, maxNodes) {
   return root;
 }
 
-/* Radial layout: leaves get equal angles, parents sit at their children's centre. */
+/* Radial layout (v1.2): each subtree gets an angular wedge proportional to
+   its leaf count, with a real gap between sibling branches (bigger at the
+   top level) so branches separate instead of clumping in the middle.
+   Ring spacing grows with depth because outer rings need more circumference. */
+function leafWeight(node) {
+  if (!node.children.length) return 1;
+  return node.children.reduce((s, c) => s + leafWeight(c), 0);
+}
 function layoutTree(root) {
-  let leafCount = 0;
-  (function count(node) {
-    if (!node.children.length) { node.leafIndex = leafCount++; return; }
-    node.children.forEach(count);
-  })(root);
-  const totalLeaves = Math.max(leafCount, 1);
-  const RING = 190;
-  (function place(node) {
-    if (!node.children.length) {
-      node.angle = (node.leafIndex / totalLeaves) * Math.PI * 2 - Math.PI / 2;
-    } else {
-      node.children.forEach(place);
-      node.angle = node.children.reduce((s, c) => s + c.angle, 0) / node.children.length;
-    }
-    const r = node.depth * RING;
+  const RING = 235;
+  (function place(node, a0, a1) {
+    node.angle = (a0 + a1) / 2;
+    const r = node.depth * RING + 20 * node.depth * Math.max(0, node.depth - 1) / 2;
     node.x = Math.cos(node.angle) * r;
     node.y = Math.sin(node.angle) * r;
-  })(root);
+    if (!node.children.length) return;
+    const weights = node.children.map(leafWeight);
+    const total = weights.reduce((s, w) => s + w, 0);
+    // gap between sibling wedges, as a fraction of the parent's wedge
+    const gapFrac = node.depth === 0 ? 0.035 : 0.02;
+    const usable = (a1 - a0) * (1 - gapFrac * Math.max(0, node.children.length - 1));
+    const gap = (a1 - a0) * gapFrac;
+    let cur = a0;
+    node.children.forEach((child, i) => {
+      const span = usable * weights[i] / total;
+      place(child, cur, cur + span);
+      cur += span + gap;
+    });
+  })(root, -Math.PI / 2, Math.PI * 1.5);
+  root.x = 0; root.y = 0;
+  relaxLayout(root);
+  return root;
+}
+
+/* Gentle deterministic repulsion so neighbouring nodes keep breathing room.
+   A spring back to the radial position preserves the tree structure;
+   the root never moves. Runs once per load, O(n^2) with n <= MAX_NODES. */
+function relaxLayout(root, iterations) {
+  const nodes = [];
+  (function walk(n) { nodes.push(n); n.children.forEach(walk); })(root);
+  nodes.forEach(n => { n.homeX = n.x; n.homeY = n.y; });
+  const iters = iterations == null ? 26 : iterations;
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      if (a === root) continue;
+      let fx = (a.homeX - a.x) * 0.045;
+      let fy = (a.homeY - a.y) * 0.045;
+      for (let j = 0; j < nodes.length; j++) {
+        if (i === j) continue;
+        const b = nodes[j];
+        const dx = a.x - b.x, dy = a.y - b.y;
+        const d2 = dx * dx + dy * dy;
+        const minD = (a.type === "file" && b.type === "file") ? 74 : 96;
+        if (d2 > minD * minD || d2 === 0) continue;
+        const d = Math.sqrt(d2);
+        const push = (minD - d) / minD * 7;
+        fx += dx / d * push;
+        fy += dy / d * push;
+      }
+      a.x += Math.max(-14, Math.min(14, fx));
+      a.y += Math.max(-14, Math.min(14, fy));
+    }
+  }
   root.x = 0; root.y = 0;
   return root;
 }
@@ -222,11 +269,11 @@ function pickMimeType(isSupported) {
   return "";
 }
 
-/* v1.1: tuned so a 16s export lands around 3–5 MB (crisp, fast to share)
-   instead of the old 9 Mbps (~15 MB). Same pixel count both aspects;
-   portrait gets slightly less since its HUD text area is narrower. */
+/* v1.1/v1.2: tuned so an export lands around 3–5 MB (crisp, fast to
+   share) instead of the old 9 Mbps (~15 MB). 2.5 Mbps both aspects,
+   inside the 2.5–3.5 Mbps crisp range even with the 2s outro hold. */
 function pickVideoBitrate(aspect) {
-  return aspect === "9:16" ? 2200000 : 2500000;
+  return 2500000;
 }
 
 function formatCount(n) {
@@ -241,11 +288,168 @@ function truncate(s, max) {
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
 }
 
+/* ---------- v1.2 pure helpers ---------- */
+
+/* Fit text into a pixel width using a measure function (ctx.measureText
+   bound by the caller). No fixed character cutoff: binary-searches the
+   longest prefix that fits with an ellipsis. */
+function fitText(measure, text, maxWidth) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (!s || maxWidth <= 0) return "";
+  if (measure(s) <= maxWidth) return s;
+  if (measure("…") > maxWidth) return "";
+  let lo = 0, hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (measure(s.slice(0, mid).trimEnd() + "…") <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return s.slice(0, lo).trimEnd() + "…";
+}
+
+/* Hide Boilerplate: repetitive scaffolding that steals the stage. */
+const BOILERPLATE_DIRS = new Set([
+  ".github", ".vscode", ".idea", "node_modules", "dist", "build"
+]);
+function isBoilerplatePath(path) {
+  const parts = String(path || "").split("/").filter(Boolean);
+  if (!parts.length) return false;
+  const base = parts[parts.length - 1].toLowerCase();
+  if (base === "package-lock.json" || base.endsWith(".lock")) return true;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i].toLowerCase();
+    if (BOILERPLATE_DIRS.has(seg)) return true;
+    if (/^(mipmap|drawable|values)-/.test(seg)) return true;
+    if (seg === "gradle" && (parts[i + 1] || "").toLowerCase() === "wrapper") return true;
+  }
+  return false;
+}
+function filterBoilerplate(files) {
+  return files.filter(f => !isBoilerplatePath(f.path));
+}
+
+/* Label collision: candidates carry a screen rect + priority
+   (0 root, 1 active file, 2 folder/cluster). Higher priority wins;
+   lower ones may nudge vertically before being skipped. The accepted
+   set is guaranteed pairwise non-overlapping. */
+function rectsOverlap(a, b, pad) {
+  const p = pad || 0;
+  return a.x < b.x + b.w + p && a.x + a.w + p > b.x &&
+         a.y < b.y + b.h + p && a.y + a.h + p > b.y;
+}
+function pickLabels(candidates) {
+  const sorted = candidates.slice().sort((a, b) =>
+    (a.priority - b.priority) || ((b.alpha || 0) - (a.alpha || 0)));
+  const accepted = [];
+  for (const c of sorted) {
+    const offsets = c.priority === 0 ? [0] : [0, -17, 17, -34, 34];
+    for (const dy of offsets) {
+      const rect = { x: c.x, y: c.y + dy, w: c.w, h: c.h };
+      if (!accepted.some(a => rectsOverlap(rect, a.rect, 2))) {
+        accepted.push(Object.assign({}, c, { dy, rect }));
+        break;
+      }
+    }
+  }
+  return accepted;
+}
+
+/* File-label alpha from seconds since spawn/modify: quick fade-in,
+   hold, smooth fade-out, gone after LABEL_FADE_SECS. */
+function labelAlpha(ageSecs) {
+  if (ageSecs < 0 || ageSecs > LABEL_FADE_SECS) return 0;
+  if (ageSecs < 0.25) return ageSecs / 0.25;
+  const fadeStart = LABEL_FADE_SECS - 0.65;
+  if (ageSecs > fadeStart) return Math.max(0, 1 - (ageSecs - fadeStart) / 0.65);
+  return 1;
+}
+
+function commitIndexAtProgress(commits, progress) {
+  if (!commits || !commits.length) return -1;
+  return Math.min(commits.length - 1, Math.floor(progress * commits.length));
+}
+
+/* Live HUD numbers at a scene progress (0..1 over the growth phase).
+   Deterministic in progress, so scrubbing either way stays accurate. */
+function sceneStatsAt(nodes, commits, progress) {
+  let filesShown = 0, totalFiles = 0;
+  const languages = {};
+  for (const n of nodes) {
+    if (n.type !== "file") continue;
+    const count = n.clusterCount || 1;
+    totalFiles += count;
+    if (n.spawnAt <= progress) {
+      filesShown += count;
+      languages[n.lang] = (languages[n.lang] || 0) + count;
+    }
+  }
+  const idx = commitIndexAtProgress(commits, progress);
+  return {
+    filesShown, totalFiles,
+    commitShown: idx < 0 ? 0 : idx + 1,
+    totalCommits: commits ? commits.length : 0,
+    languages
+  };
+}
+
+const EDIT_COMMIT_RE = /\b(fix|fixes|fixed|bug|bugfix|hotfix|update|updates|updated|refactor|polish|improve|improved|tweak|adjust|cleanup|clean|rename|patch|revert|docs?|readme|typo|style|format|lint)\b/i;
+
+/* Plan edit-commit pulses: a commit pulses when its message sounds like
+   an edit/fix OR when no new file spawns during its slice of the
+   timeline (otherwise the canvas would sit dead). Target is a
+   deterministic pick among files already spawned; root if none yet.
+   No per-commit file data exists without extra API calls, so the
+   target is a visualization choice, like spawn order itself. */
+function planCommitPulses(nodes, commits, root) {
+  const events = [];
+  if (!commits || !commits.length) return events;
+  const files = nodes.filter(n => n.type === "file");
+  for (let i = 0; i < commits.length; i++) {
+    const start = i / commits.length;
+    const end = (i + 1) / commits.length;
+    const spawnsHere = files.some(f => f.spawnAt >= start && f.spawnAt < end);
+    const isEdit = EDIT_COMMIT_RE.test(commits[i].message || "");
+    if (!isEdit && spawnsHere) continue;
+    const spawned = files.filter(f => f.spawnAt <= end);
+    let target = root;
+    if (spawned.length) {
+      let hash = 0;
+      const seed = (commits[i].message || "") + "#" + i;
+      for (let k = 0; k < seed.length; k++) hash = (hash * 31 + seed.charCodeAt(k)) >>> 0;
+      target = spawned[hash % spawned.length];
+    }
+    events.push({ index: i, start, target, isEdit });
+  }
+  return events;
+}
+
+/* HUD geometry + camera safe area. Pure so both aspects are testable:
+   nodes framed inside [left, W-right] x [topSafe, H-bottomSafe] can
+   never touch the title panel, watermark, ticker or language bar. */
+function hudLayout(W, H, portrait) {
+  const m = portrait ? 30 : 36;
+  const titleY = portrait ? 52 : m; // portrait: watermark gets its own top line
+  const titleH = portrait ? 128 : 118;
+  const barY = H - (portrait ? 118 : 96);
+  const tickerY = barY - 58;
+  return {
+    m, titleY, titleH, barY, tickerY,
+    topSafe: titleY + titleH + 16,
+    bottomSafe: H - tickerY + 14,
+    leftSafe: Math.round(W * 0.09),
+    rightSafe: Math.round(W * 0.09)
+  };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     parseRepoUrl, languageForPath, colorForLanguage, buildTree, clusterTree,
     layoutTree, scheduleSpawns, commitAtProgress, pickMimeType, pickVideoBitrate, formatCount,
-    truncate, countNodes, countFiles, dataFromApi, DURATION, MAX_NODES
+    truncate, countNodes, countFiles, dataFromApi, DURATION, MAX_NODES,
+    OUTRO, TOTAL_DURATION, LABEL_FADE_SECS, fitText, isBoilerplatePath,
+    filterBoilerplate, rectsOverlap, pickLabels, labelAlpha,
+    commitIndexAtProgress, sceneStatsAt, planCommitPulses, hudLayout,
+    relaxLayout, leafWeight
   };
 }
 
@@ -277,12 +481,23 @@ const DEMO = {
 
 /* ---------- app state ---------- */
 const state = {
-  data: null, root: null, nodes: [],
+  data: null, root: null, nodes: [], commitEvents: [],
   progress: 0, playing: true, speed: 1, theme: "neon", aspect: "16:9",
-  sound: false, exporting: false, lastTs: null,
+  sound: false, hideBoilerplate: true, exporting: false, lastTs: null,
+  frameDt: 1 / 60, snapCam: true,
   cam: { x: 0, y: 0, scale: 0.6 },
-  spawnedBefore: new Set(), audioCtx: null, lastBlip: 0
+  audioCtx: null, audioMaster: null, lastBlip: 0
 };
+
+/* Scene progress: growth phase only. The last OUTRO seconds hold the
+   finished tree, so scene progress pins at 1 while total progress
+   keeps running to the end of the timeline. */
+function sceneProgress() {
+  return Math.min(1, state.progress * TOTAL_DURATION / DURATION);
+}
+function inOutro() {
+  return state.progress * TOTAL_DURATION >= DURATION;
+}
 
 const $ = id => document.getElementById(id);
 let canvas, ctx;
@@ -424,17 +639,36 @@ async function readDroppedFolder(dataTransfer) {
 /* ---------- scene setup ---------- */
 function setData(data) {
   state.data = data;
-  const root = buildTree(data.files, data.name);
+  state.progress = 0;
+  state.playing = true;
+  $("playBtn").textContent = "⏸ Pause";
+  $("stageBadge").style.display = data.isDemo ? "" : "none";
+  buildScene();
+}
+
+/* (Re)build the visible tree from already-loaded data. The Hide
+   Boilerplate toggle calls this with cached data — zero API calls —
+   and keeps the current playback position. */
+function buildScene() {
+  const data = state.data;
+  let files = data.files;
+  state.hiddenCount = 0;
+  if (state.hideBoilerplate) {
+    const filtered = filterBoilerplate(files);
+    if (filtered.length) {
+      state.hiddenCount = files.length - filtered.length;
+      files = filtered;
+    }
+  }
+  state.visibleFiles = files;
+  const root = buildTree(files, data.name);
   clusterTree(root, MAX_NODES);
   layoutTree(root);
   state.root = root;
   state.nodes = scheduleSpawns(root, data.commits);
-  state.progress = 0;
-  state.playing = true;
-  state.spawnedBefore = new Set();
+  state.commitEvents = planCommitPulses(state.nodes, data.commits, root);
   state.cam = { x: 0, y: 0, scale: 0.55 };
-  $("playBtn").textContent = "⏸ Pause";
-  $("stageBadge").style.display = data.isDemo ? "" : "none";
+  state.snapCam = true;
   renderStats();
 }
 
@@ -444,7 +678,7 @@ function renderStats() {
   $("statsDesc").textContent = d.description || "";
   let folders = 0;
   (function walk(n) { if (n.type === "folder") folders++; n.children.forEach(walk); })(state.root);
-  $("statFiles").textContent = formatCount(d.files.length);
+  $("statFiles").textContent = formatCount(state.visibleFiles ? state.visibleFiles.length : d.files.length);
   $("statFolders").textContent = formatCount(folders);
   $("statCommits").textContent = formatCount(d.commits.length);
   $("statStars").textContent = d.stars == null ? "–" : formatCount(d.stars);
@@ -460,7 +694,8 @@ function renderStats() {
   }).join("");
   const notes = [];
   if (d.truncated) notes.push("Very large repo: GitHub truncated the file list, so this shows part of the tree.");
-  if (state.nodes.length < d.files.length) notes.push("Deep folders are grouped into cluster nodes so the animation stays smooth.");
+  if (state.hiddenCount) notes.push(state.hiddenCount + " boilerplate files hidden (mipmap/drawable/values, .github, lock files…). Toggle Hide Boilerplate off to see the full tree.");
+  if (state.nodes.length < (state.visibleFiles || d.files).length) notes.push("Deep folders are grouped into cluster nodes so the animation stays smooth.");
   if (d.local) notes.push("Local folder mode: files were read on this device only, nothing was uploaded.");
   $("statsNote").textContent = notes.join(" ");
 }
@@ -487,7 +722,12 @@ function draw(now) {
   const theme = THEMES[state.theme];
   const W = canvas.width, H = canvas.height;
   const portrait = state.aspect === "9:16";
-  const progress = state.progress;
+  const sp = sceneProgress();
+  const outro = inOutro();
+  const hud = hudLayout(W, H, portrait);
+  ctx.imageSmoothingEnabled = true;
+  if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+  try { ctx.textRendering = "optimizeLegibility"; } catch (e) { /* older canvas */ }
 
   // background
   const bg = ctx.createRadialGradient(W / 2, H / 2, 60, W / 2, H / 2, Math.max(W, H) * 0.75);
@@ -509,79 +749,199 @@ function draw(now) {
   }
   ctx.globalAlpha = 1;
 
-  // camera: fit spawned nodes
-  let minX = -60, maxX = 60, minY = -60, maxY = 60, spawned = 0;
+  // --- auto-fit camera (v1.2): frame spawned nodes inside the HUD-safe
+  // rectangle with smooth lerped zoom + pan. Snaps after load/scrub/
+  // toggle/aspect changes so a jump can never leave nodes under the HUD.
+  let minX = -70, maxX = 70, minY = -70, maxY = 70;
   for (const n of state.nodes) {
-    if (n.spawnAt <= progress) {
-      spawned++;
+    if (n.spawnAt <= sp) {
       if (n.x < minX) minX = n.x; if (n.x > maxX) maxX = n.x;
       if (n.y < minY) minY = n.y; if (n.y > maxY) maxY = n.y;
     }
   }
-  const padX = portrait ? 70 : 130, padTop = portrait ? 210 : 150, padBottom = portrait ? 250 : 170;
-  const bw = Math.max(maxX - minX, 160), bh = Math.max(maxY - minY, 160);
-  const targetScale = Math.min((W - padX * 2) / bw, (H - padTop - padBottom) / bh, 1.5);
+  const margin = 46; // world units: node radius + label headroom
+  const bw = Math.max(maxX - minX + margin * 2, 200);
+  const bh = Math.max(maxY - minY + margin * 2, 200);
+  const availW = W - hud.leftSafe - hud.rightSafe;
+  const availH = H - hud.topSafe - hud.bottomSafe;
+  const targetScale = Math.max(0.04, Math.min(availW / bw, availH / bh, 1.5));
   const targetX = (minX + maxX) / 2;
-  const targetY = (minY + maxY) / 2 - (padTop - padBottom) / 2 / Math.max(targetScale, 0.01) * 0.5;
-  const k = state.exporting ? 0.08 : 0.05;
-  state.cam.scale += (targetScale - state.cam.scale) * k;
-  state.cam.x += (targetX - state.cam.x) * k;
-  state.cam.y += (targetY - state.cam.y) * k;
-
+  const targetY = (minY + maxY) / 2;
+  if (state.snapCam) {
+    state.cam.scale = targetScale; state.cam.x = targetX; state.cam.y = targetY;
+    state.snapCam = false;
+  } else {
+    const k = 1 - Math.exp(-state.frameDt * (state.exporting ? 4.2 : 3.2));
+    state.cam.scale += (targetScale - state.cam.scale) * k;
+    state.cam.x += (targetX - state.cam.x) * k;
+    state.cam.y += (targetY - state.cam.y) * k;
+  }
+  // outro breathing: the finished tree gently pulses instead of freezing
+  const breathe = outro ? 1 + 0.012 * Math.sin(now / 650) : 1;
+  const effScale = state.cam.scale * breathe;
+  const safeCx = (hud.leftSafe + (W - hud.rightSafe)) / 2;
+  const safeCy = (hud.topSafe + (H - hud.bottomSafe)) / 2;
   const toScreen = n => ({
-    x: W / 2 + (n.x - state.cam.x) * state.cam.scale,
-    y: H / 2 + (n.y - state.cam.y) * state.cam.scale
+    x: safeCx + (n.x - state.cam.x) * effScale,
+    y: safeCy + (n.y - state.cam.y) * effScale
   });
+
+  // screen positions once per frame (edges, pulses, nodes, labels share them)
+  for (const n of state.nodes) {
+    if (n.spawnAt > sp) { n._sx = null; continue; }
+    const p = toScreen(n);
+    n._sx = p.x; n._sy = p.y;
+    n._age = Math.min(1, (sp - n.spawnAt) / 0.035);
+    n._r = nodeRadius(n) * (0.35 + 0.65 * easeOut(n._age)) *
+      Math.max(0.55, Math.min(1.15, effScale)) *
+      (outro ? 1 + 0.05 * Math.sin(now / 650 + n.depth) : 1);
+  }
 
   // edges
   ctx.lineCap = "round";
   for (const n of state.nodes) {
-    if (!n.parent || n.spawnAt > progress) continue;
-    const age = Math.min(1, (progress - n.spawnAt) / 0.03);
-    const a = toScreen(n.parent), b = toScreen(n);
-    const mx = a.x + (b.x - a.x) * easeOut(age), my = a.y + (b.y - a.y) * easeOut(age);
+    if (!n.parent || n._sx == null || n.parent._sx == null) continue;
+    const mx = n.parent._sx + (n._sx - n.parent._sx) * easeOut(n._age);
+    const my = n.parent._sy + (n._sy - n.parent._sy) * easeOut(n._age);
     ctx.strokeStyle = theme.edge;
-    ctx.globalAlpha = 0.25 + 0.55 * age;
+    ctx.globalAlpha = 0.25 + 0.55 * n._age;
     ctx.lineWidth = n.type === "folder" ? 2.4 : 1.4;
-    ctx.beginPath(); ctx.moveTo(a.x, a.y);
-    ctx.quadraticCurveTo((a.x + mx) / 2, (a.y + my) / 2 - 14 * state.cam.scale, mx, my);
+    ctx.beginPath(); ctx.moveTo(n.parent._sx, n.parent._sy);
+    ctx.quadraticCurveTo((n.parent._sx + mx) / 2, (n.parent._sy + my) / 2 - 14 * effScale, mx, my);
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
 
+  // --- edit-commit pulses (v1.2): ripple rings + energy packet from the
+  // root to the modified node. Pure function of scene progress, so
+  // scrubbing backward/forward shows the same state as playback.
+  const activePulses = [];
+  for (const ev of state.commitEvents) {
+    const ageSecs = (sp - ev.start) * DURATION;
+    if (ageSecs < 0 || ageSecs > 1.6) continue;
+    if (!ev.target || ev.target._sx == null) continue;
+    activePulses.push({ ev, ageSecs });
+  }
+  for (const { ev, ageSecs } of activePulses.slice(-6)) {
+    const t = ev.target;
+    const color = nodeColor(t, theme);
+    // expanding ripple rings
+    for (let ring = 0; ring < 2; ring++) {
+      const rp = (ageSecs - ring * 0.28) / 1.15;
+      if (rp < 0 || rp > 1) continue;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = (1 - rp) * 0.75;
+      ctx.lineWidth = 2.6 - rp * 1.4;
+      ctx.beginPath();
+      ctx.arc(t._sx, t._sy, t._r + 6 + rp * 58, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // energy packet travelling root -> ... -> target along the branch
+    const path = [];
+    for (let cur = t; cur; cur = cur.parent) path.unshift(cur);
+    if (path.length > 1 && path.every(n => n._sx != null)) {
+      const travel = Math.min(1, ageSecs / 0.75);
+      const segs = [];
+      let totalLen = 0;
+      for (let i = 1; i < path.length; i++) {
+        const dx = path[i]._sx - path[i - 1]._sx;
+        const dy = path[i]._sy - path[i - 1]._sy;
+        const len = Math.hypot(dx, dy);
+        segs.push(len); totalLen += len;
+      }
+      let want = totalLen * easeOut(travel);
+      let px = path[0]._sx, py = path[0]._sy;
+      for (let i = 1; i < path.length; i++) {
+        if (want <= segs[i - 1] || i === path.length - 1) {
+          const f = segs[i - 1] ? Math.min(1, want / segs[i - 1]) : 1;
+          px = path[i - 1]._sx + (path[i]._sx - path[i - 1]._sx) * f;
+          py = path[i - 1]._sy + (path[i]._sy - path[i - 1]._sy) * f;
+          break;
+        }
+        want -= segs[i - 1];
+      }
+      const fade = ageSecs > 1.1 ? Math.max(0, 1 - (ageSecs - 1.1) / 0.5) : 1;
+      ctx.save();
+      ctx.shadowColor = color; ctx.shadowBlur = 18;
+      ctx.fillStyle = color; ctx.globalAlpha = 0.95 * fade;
+      ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+
   // nodes
-  const showLabels = state.nodes.length <= 170;
   for (const n of state.nodes) {
-    if (n.spawnAt > progress) continue;
-    const age = Math.min(1, (progress - n.spawnAt) / 0.035);
-    const p = toScreen(n);
+    if (n._sx == null) continue;
     const color = nodeColor(n, theme);
-    const r = nodeRadius(n) * (0.35 + 0.65 * easeOut(age)) * Math.max(0.55, Math.min(1.15, state.cam.scale));
-    // spawn pulse
-    if (age < 1) {
-      ctx.strokeStyle = color; ctx.globalAlpha = (1 - age) * 0.8; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(p.x, p.y, r + age * 30, 0, Math.PI * 2); ctx.stroke();
+    if (n._age < 1) { // spawn pulse
+      ctx.strokeStyle = color; ctx.globalAlpha = (1 - n._age) * 0.8; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(n._sx, n._sy, n._r + n._age * 30, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
     }
     ctx.save();
     ctx.shadowColor = color; ctx.shadowBlur = theme.glow;
     ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(n._sx, n._sy, n._r, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
     ctx.fillStyle = "rgba(255,255,255,0.9)";
-    ctx.beginPath(); ctx.arc(p.x - r * 0.3, p.y - r * 0.3, Math.max(1.4, r * 0.28), 0, Math.PI * 2); ctx.fill();
-    if (n.type === "root" || n.type === "folder" || n.cluster || (showLabels && n.depth <= 2)) {
-      ctx.font = (n.type === "root" ? "700 21px " : "600 14px ") + theme.font;
-      ctx.textAlign = "center";
-      ctx.fillStyle = theme.text;
-      ctx.shadowColor = "rgba(0,0,0,0.8)"; ctx.shadowBlur = 6;
-      ctx.fillText(truncate(n.name, 26), p.x, p.y - r - 9);
-      ctx.shadowBlur = 0;
-    }
+    ctx.beginPath();
+    ctx.arc(n._sx - n._r * 0.3, n._sy - n._r * 0.3, Math.max(1.4, n._r * 0.28), 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  drawHud(theme, W, H, portrait, spawned);
+  // --- labels (v1.2): root + folders permanent; files only flash their
+  // name for 1.8s after spawning or being pulse-modified. Every label
+  // passes a bounding-box collision check, priority root > file > folder.
+  const pulseTargets = new Map();
+  for (const { ev, ageSecs } of activePulses) {
+    const a = labelAlpha(ageSecs);
+    if (a > 0) pulseTargets.set(ev.target, Math.max(pulseTargets.get(ev.target) || 0, a));
+  }
+  const candidates = [];
+  for (const n of state.nodes) {
+    if (n._sx == null) continue;
+    let priority, alpha;
+    if (n.type === "root") { priority = 0; alpha = 1; }
+    else if (n.type === "folder" || n.cluster) { priority = 2; alpha = 1; }
+    else {
+      priority = 1;
+      alpha = Math.max(
+        labelAlpha((sp - n.spawnAt) * DURATION),
+        pulseTargets.get(n) || 0
+      );
+      if (alpha <= 0.02) continue;
+    }
+    const fontSize = n.type === "root" ? 21 : (priority === 1 ? 13.5 : 14);
+    ctx.font = (n.type === "root" ? "700 " : "600 ") + fontSize + "px " + theme.font;
+    const text = truncate(n.name, 26);
+    const w = ctx.measureText(text).width;
+    const baseline = n._sy - n._r - 9;
+    candidates.push({
+      node: n, text, priority, alpha, fontSize,
+      x: n._sx - w / 2, y: baseline - fontSize, w, h: fontSize + 5,
+      cx: n._sx, baseline
+    });
+  }
+  ctx.textAlign = "center";
+  for (const label of pickLabels(candidates)) {
+    ctx.font = (label.node.type === "root" ? "700 " : "600 ") +
+      label.fontSize + "px " + theme.font;
+    ctx.globalAlpha = label.alpha;
+    ctx.fillStyle = theme.text;
+    ctx.shadowColor = "rgba(0,0,0,0.85)"; ctx.shadowBlur = 6;
+    ctx.fillText(label.text, label.cx, label.baseline + label.dy);
+    ctx.shadowBlur = 0;
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "left";
+
+  drawHud(theme, W, H, portrait, hud, sp);
 }
+
 
 function roundRect(x, y, w, h, r) {
   ctx.beginPath();
@@ -593,62 +953,94 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawHud(theme, W, H, portrait, spawned) {
+function drawHud(theme, W, H, portrait, hud, sp) {
   const d = state.data;
-  const m = portrait ? 30 : 36;
-  // top-left panel
+  const m = hud.m;
+  const stats = sceneStatsAt(state.nodes, d.commits, sp);
+  const measure = s => ctx.measureText(s).width;
+
+  // watermark (top-right), shrunk to fit its corner in portrait
+  const watermark = "GitCinema • abdulhanan-ai.github.io/gitcinema";
+  let wmSize = portrait ? 17 : 18;
+  ctx.font = "600 " + wmSize + "px " + theme.font;
+  const wmMax = portrait ? W - m * 2 : W * 0.44;
+  while (measure(watermark) > wmMax && wmSize > 11) {
+    wmSize -= 1;
+    ctx.font = "600 " + wmSize + "px " + theme.font;
+  }
+  const wmW = measure(watermark);
+  ctx.textAlign = "right";
+  ctx.fillStyle = theme.muted;
+  ctx.globalAlpha = 0.85;
+  ctx.fillText(watermark, W - m, portrait ? 34 : m + 24);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "left";
+
+  // top-left panel: title + live counters
   ctx.fillStyle = theme.hudBg; ctx.strokeStyle = theme.hudLine; ctx.lineWidth = 1;
-  const title = truncate(d.fullName || d.name, portrait ? 30 : 42);
   ctx.font = "800 " + (portrait ? 34 : 36) + "px " + theme.font;
-  const titleW = Math.min(ctx.measureText(title).width + 44, W - m * 2);
-  roundRect(m, m, titleW, portrait ? 128 : 118, 18); ctx.fill(); ctx.stroke();
-  ctx.textAlign = "left"; ctx.fillStyle = theme.text;
-  ctx.fillText(title, m + 22, m + (portrait ? 52 : 50));
+  const titleMaxW = portrait
+    ? W - m * 2 - 44
+    : W - m * 2 - wmW - 64;
+  const title = fitText(measure, d.fullName || d.name, Math.max(120, titleMaxW));
+  const titleW = Math.min(measure(title) + 44, W - m * 2);
+  roundRect(m, hud.titleY, titleW, hud.titleH, 18); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = theme.text;
+  ctx.fillText(title, m + 22, hud.titleY + (portrait ? 52 : 50));
   ctx.font = "600 " + (portrait ? 23 : 22) + "px " + theme.font;
   ctx.fillStyle = theme.muted;
   const bits = [];
-  if (d.stars != null) bits.push("★ " + formatCount(d.stars));
-  if (d.forks != null) bits.push("⑂ " + formatCount(d.forks));
-  bits.push(d.files.length + " files");
-  bits.push(d.commits.length + " commits");
-  ctx.fillText(bits.join("   "), m + 22, m + (portrait ? 96 : 90));
+  if (d.stars != null && d.stars > 0) bits.push("★ " + formatCount(d.stars));
+  if (d.forks != null && d.forks > 0) bits.push("⑂ " + formatCount(d.forks));
+  bits.push(stats.filesShown + "/" + stats.totalFiles + " files");
+  if (stats.totalCommits) bits.push(stats.commitShown + "/" + stats.totalCommits + " commits");
+  const bitsText = fitText(measure, bits.join("   "), titleW - 36);
+  ctx.fillText(bitsText, m + 22, hud.titleY + (portrait ? 96 : 90));
 
-  // language bar (bottom)
-  const langs = Object.entries(d.languages || {}).filter(([, v]) => v > 0)
+  // language bar (bottom): driven by files spawned so far, so it grows
+  // and rebalances with the timeline and stays right when scrubbing.
+  const langs = Object.entries(stats.languages).filter(([, v]) => v > 0)
     .sort((a, b) => b[1] - a[1]).slice(0, 7);
-  const total = langs.reduce((s, [, v]) => s + v, 0) || 1;
-  const barY = H - (portrait ? 118 : 96), barH = 14;
-  let bx = m;
-  const barW = W - m * 2;
-  ctx.save();
-  roundRect(m, barY, barW, barH, 7); ctx.clip();
-  for (const [lang, bytes] of langs) {
-    const w = barW * bytes / total;
-    ctx.fillStyle = colorForLanguage(lang);
-    ctx.fillRect(bx, barY, Math.max(w, 2), barH);
-    bx += w;
-  }
-  ctx.restore();
-  ctx.font = "600 19px " + theme.font;
-  let lx = m;
-  for (const [lang, bytes] of langs.slice(0, portrait ? 4 : 6)) {
-    const label = lang + " " + Math.round(bytes / total * 100) + "%";
-    ctx.fillStyle = colorForLanguage(lang);
-    ctx.beginPath(); ctx.arc(lx + 6, barY + 36, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = theme.muted;
-    ctx.fillText(label, lx + 20, barY + 43);
-    lx += ctx.measureText(label).width + 52;
-    if (lx > W - 170) break;
+  const total = langs.reduce((s, [, v]) => s + v, 0);
+  const barY = hud.barY, barH = 14, barW = W - m * 2;
+  ctx.fillStyle = "rgba(255,255,255,0.10)";
+  roundRect(m, barY, barW, barH, 7); ctx.fill();
+  if (total > 0) {
+    let bx = m;
+    ctx.save();
+    roundRect(m, barY, barW, barH, 7); ctx.clip();
+    for (const [lang, count] of langs) {
+      const w = barW * count / total;
+      ctx.fillStyle = colorForLanguage(lang);
+      ctx.fillRect(bx, barY, Math.max(w, 2), barH);
+      bx += w;
+    }
+    ctx.restore();
+    ctx.font = "600 19px " + theme.font;
+    let lx = m;
+    for (const [lang, count] of langs.slice(0, portrait ? 4 : 6)) {
+      const label = lang + " " + Math.round(count / total * 100) + "%";
+      const labelW = measure(label);
+      if (lx + labelW + 26 > W - m) break;
+      ctx.fillStyle = colorForLanguage(lang);
+      ctx.beginPath(); ctx.arc(lx + 6, barY + 36, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = theme.muted;
+      ctx.fillText(label, lx + 20, barY + 43);
+      lx += labelW + 52;
+    }
   }
 
-  // commit ticker
-  const commit = commitAtProgress(d.commits, state.progress);
+  // commit ticker: truncated by measured pixel width, never by a
+  // fixed character count, so long messages use the full bar.
+  const commit = commitAtProgress(d.commits, sp);
   if (commit) {
-    const ty = barY - 58;
-    ctx.fillStyle = theme.hudBg; ctx.strokeStyle = theme.hudLine;
-    const text = (commit.date ? commit.date + "  ·  " : "") + truncate(commit.message, portrait ? 44 : 76);
+    const ty = hud.tickerY;
     ctx.font = "600 " + (portrait ? 23 : 22) + "px " + theme.font;
-    const tw = Math.min(ctx.measureText(text).width + 76, W - m * 2);
+    const prefix = commit.date ? commit.date + "  ·  " : "";
+    const avail = W - m * 2 - 76; // dot + panel padding
+    const text = fitText(measure, prefix + (commit.message || ""), avail);
+    const tw = Math.min(measure(text) + 76, W - m * 2);
+    ctx.fillStyle = theme.hudBg; ctx.strokeStyle = theme.hudLine;
     roundRect(m, ty, tw, 46, 13); ctx.fill(); ctx.stroke();
     ctx.fillStyle = theme.root;
     ctx.beginPath(); ctx.arc(m + 26, ty + 23, 7, 0, Math.PI * 2); ctx.fill();
@@ -656,31 +1048,47 @@ function drawHud(theme, W, H, portrait, spawned) {
     ctx.fillText(text, m + 46, ty + 31);
   }
 
-  // progress line + watermark
+  // progress line (whole timeline, outro included)
   ctx.fillStyle = "rgba(255,255,255,0.14)";
   ctx.fillRect(0, H - 5, W, 5);
   ctx.fillStyle = theme.root;
   ctx.fillRect(0, H - 5, W * state.progress, 5);
-  ctx.font = "600 18px " + theme.font;
-  ctx.textAlign = "right"; ctx.fillStyle = theme.muted;
-  ctx.fillText("Made with GitCinema", W - m, m + 26);
-  ctx.textAlign = "left";
 }
 
+
 /* ---------- playback + sound ---------- */
-function blip() {
-  if (!state.sound || state.exporting) return;
+/* Optional subtle sound (default OFF). One master gain feeds the
+   speakers and, during export, a MediaStreamDestination mixed into
+   the recording. Every step is guarded: audio can never break the
+   silent export path. */
+function ensureAudio() {
+  try {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      state.audioCtx = new AC();
+      state.audioMaster = state.audioCtx.createGain();
+      state.audioMaster.gain.value = 0.9;
+      state.audioMaster.connect(state.audioCtx.destination);
+    }
+    if (state.audioCtx.state === "suspended") state.audioCtx.resume();
+    return state.audioCtx;
+  } catch (e) { return null; }
+}
+function blip(freqBase) {
+  if (!state.sound) return;
   const now = performance.now();
   if (now - state.lastBlip < 140) return;
   state.lastBlip = now;
   try {
-    if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const ac = state.audioCtx, osc = ac.createOscillator(), gain = ac.createGain();
+    const ac = ensureAudio();
+    if (!ac) return;
+    const osc = ac.createOscillator(), gain = ac.createGain();
     osc.type = "sine";
-    osc.frequency.value = 520 + Math.random() * 380;
-    gain.gain.setValueAtTime(0.035, ac.currentTime);
+    osc.frequency.value = (freqBase || 520) + Math.random() * 380;
+    gain.gain.setValueAtTime(0.032, ac.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.09);
-    osc.connect(gain).connect(ac.destination);
+    osc.connect(gain).connect(state.audioMaster);
     osc.start(); osc.stop(ac.currentTime + 0.1);
   } catch (e) { /* sound is a bonus */ }
 }
@@ -689,9 +1097,10 @@ function loop(ts) {
   if (state.lastTs == null) state.lastTs = ts;
   const dt = Math.min(0.05, (ts - state.lastTs) / 1000);
   state.lastTs = ts;
+  state.frameDt = Math.max(dt, 1 / 240);
   if (state.playing && state.data) {
-    const before = state.progress;
-    state.progress += dt * state.speed / DURATION;
+    const beforeSp = sceneProgress();
+    state.progress += dt * state.speed / TOTAL_DURATION;
     if (state.progress >= 1) {
       state.progress = 1;
       if (!state.exporting) {
@@ -699,10 +1108,14 @@ function loop(ts) {
         $("playBtn").textContent = "↻ Replay";
       }
     }
-    // spawn sounds
+    // spawn + edit-pulse sounds (scene-progress based)
     if (state.sound) {
+      const afterSp = sceneProgress();
       for (const n of state.nodes) {
-        if (n.spawnAt > before && n.spawnAt <= state.progress) { blip(); break; }
+        if (n.spawnAt > beforeSp && n.spawnAt <= afterSp) { blip(); break; }
+      }
+      for (const ev of state.commitEvents) {
+        if (ev.start > beforeSp && ev.start <= afterSp) { blip(330); break; }
       }
     }
     syncTransport();
@@ -717,7 +1130,7 @@ function loop(ts) {
 function syncTransport() {
   $("scrub").value = Math.round(state.progress * 1000);
   $("timeLabel").textContent =
-    (state.progress * DURATION).toFixed(1) + "s / " + DURATION.toFixed(1) + "s";
+    (state.progress * TOTAL_DURATION).toFixed(1) + "s / " + TOTAL_DURATION.toFixed(1) + "s";
 }
 
 /* ---------- video export ---------- */
@@ -732,15 +1145,34 @@ async function exportVideo() {
   });
   const isMp4 = mime.includes("mp4");
   const stream = canvas.captureStream(60);
+  // Optional sound: mix Web Audio into the recording. Any failure here
+  // falls back to a silent export — recording must never break for audio.
+  let audioDest = null;
+  if (state.sound) {
+    try {
+      const ac = ensureAudio();
+      if (ac && ac.createMediaStreamDestination) {
+        audioDest = ac.createMediaStreamDestination();
+        state.audioMaster.connect(audioDest);
+        audioDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+      }
+    } catch (e) { audioDest = null; }
+  }
   let recorder;
   try {
-    const videoBitsPerSecond = pickVideoBitrate(state.aspect);
-    recorder = new MediaRecorder(stream, mime
-      ? { mimeType: mime, videoBitsPerSecond }
-      : { videoBitsPerSecond });
+    const opts = { videoBitsPerSecond: pickVideoBitrate(state.aspect) };
+    if (mime) opts.mimeType = mime;
+    if (audioDest) opts.audioBitsPerSecond = 64000;
+    recorder = new MediaRecorder(stream, opts);
   } catch (e) {
-    setStatus("Could not start the recorder in this browser. Try Chrome or Edge.", "err");
-    return;
+    try { // last resort: plain recorder, silent
+      recorder = new MediaRecorder(canvas.captureStream(60));
+      if (audioDest) { try { state.audioMaster.disconnect(audioDest); } catch (e3) {} }
+      audioDest = null;
+    } catch (e2) {
+      setStatus("Could not start the recorder in this browser. Try Chrome or Edge.", "err");
+      return;
+    }
   }
   const chunks = [];
   recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
@@ -750,23 +1182,30 @@ async function exportVideo() {
   $("exportOverlay").hidden = false;
   $("exportBtn").disabled = true;
   $("exportStatus").textContent = "Recording " + (isMp4 ? "MP4" : "WebM") +
-    " at " + state.speed + "× speed (" + (DURATION / state.speed).toFixed(0) + "s). Keep this tab in front.";
+    (audioDest ? " with sound" : "") +
+    " at " + state.speed + "× speed (" + (TOTAL_DURATION / state.speed).toFixed(0) +
+    "s, including the 2s outro hold). Keep this tab in front.";
   setStatus("Rendering video… the animation is playing from the start for the recording.");
 
   state.progress = 0;
   state.cam = { x: 0, y: 0, scale: 0.55 };
+  state.snapCam = true;
   state.playing = true;
   $("playBtn").textContent = "⏸ Pause";
   recorder.start(250);
 
-  // wait until the timeline finishes (plus a small tail so the last frame lands)
+  // wait until the whole timeline finishes — growth + 2s outro hold —
+  // plus a small tail so the last frame lands in the file
   await new Promise(res => {
     const check = setInterval(() => {
-      if (state.progress >= 1) { clearInterval(check); setTimeout(res, 450); }
+      if (state.progress >= 1) { clearInterval(check); setTimeout(res, 300); }
     }, 100);
   });
   recorder.stop();
   await done;
+  if (audioDest) {
+    try { state.audioMaster.disconnect(audioDest); } catch (e) { /* already gone */ }
+  }
 
   const blob = new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" });
   const ext = isMp4 ? "mp4" : "webm";
@@ -855,6 +1294,7 @@ function init() {
   });
   $("scrub").addEventListener("input", e => {
     state.progress = Number(e.target.value) / 1000;
+    state.snapCam = true; // reframed instantly, nodes never sit under the HUD
     if (state.progress < 1 && $("playBtn").textContent.includes("Replay")) {
       $("playBtn").textContent = state.playing ? "⏸ Pause" : "▶ Play";
     }
@@ -868,12 +1308,20 @@ function init() {
     else { canvas.width = 1280; canvas.height = 720; }
     $("stage").classList.toggle("portrait", v === "9:16");
     state.cam = { x: 0, y: 0, scale: 0.55 };
+    state.snapCam = true;
+  });
+  $("boilerplateBtn").addEventListener("click", () => {
+    state.hideBoilerplate = !state.hideBoilerplate;
+    $("boilerplateBtn").textContent = state.hideBoilerplate
+      ? "🙈 Boilerplate hidden" : "👀 Boilerplate shown";
+    $("boilerplateBtn").setAttribute("aria-pressed", String(state.hideBoilerplate));
+    if (state.data) buildScene(); // cached data, no new API call
   });
   $("soundBtn").addEventListener("click", () => {
     state.sound = !state.sound;
     $("soundBtn").textContent = state.sound ? "🔊 Sound on" : "🔇 Sound off";
     $("soundBtn").setAttribute("aria-pressed", String(state.sound));
-    if (state.sound) blip();
+    if (state.sound) { ensureAudio(); blip(); }
   });
   $("exportBtn").addEventListener("click", exportVideo);
 

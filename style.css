@@ -89,6 +89,7 @@ body {
 .btn.primary { background: linear-gradient(135deg, #00b8d9, #6a4dff); border-color: transparent; color: #fff; }
 .btn.export { background: linear-gradient(135deg, #00c853, #00b8d9); border-color: transparent; color: #04140a; margin-left: auto; }
 .btn.ghost { background: transparent; }
+.btn.toggle[aria-pressed="true"] { border-color: rgba(0,229,255,.55); color: #bfefff; box-shadow: inset 0 0 0 1px rgba(0,229,255,.25); }
 .btn[disabled] { opacity: .55; cursor: wait; }
 
 .seg { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 3px; gap: 3px; flex-wrap: wrap; }

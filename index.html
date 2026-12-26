@@ -42,7 +42,7 @@
     <div class="transport" aria-label="Playback controls">
       <button id="playBtn" class="btn primary" type="button" aria-label="Play or pause">⏸ Pause</button>
       <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Timeline">
-      <span id="timeLabel" class="time-label">0.0s / 16.0s</span>
+      <span id="timeLabel" class="time-label">0.0s / 18.0s</span>
       <div class="seg" role="group" aria-label="Speed">
         <button type="button" data-speed="1" class="seg-btn active">1×</button>
         <button type="button" data-speed="2" class="seg-btn">2×</button>
@@ -60,10 +60,11 @@
         <button type="button" data-theme="minimal" class="seg-btn">Minimal Dark</button>
         <button type="button" data-theme="retro" class="seg-btn">Retro Terminal</button>
       </div>
+      <button id="boilerplateBtn" class="btn ghost toggle" type="button" aria-pressed="true" title="Hide repetitive scaffolding (mipmap/drawable/values folders, .github, lock files) so your core code takes centre stage">🙈 Boilerplate hidden</button>
       <button id="soundBtn" class="btn ghost" type="button" aria-pressed="false">🔇 Sound off</button>
       <button id="exportBtn" class="btn export" type="button">⬇ Export Video</button>
     </div>
-    <p class="hint" id="exportHint">Export records the full animation from the start. MP4 is used when your browser supports it, otherwise WebM — we will tell you which one you got.</p>
+    <p class="hint" id="exportHint">Export records the full animation from the start, including a 2-second outro hold on the finished tree. MP4 is used when your browser supports it, otherwise WebM — we will tell you which one you got. Turn Sound on before exporting if you want the soft pops in the video too.</p>
   </section>
 
   <aside class="panel" aria-label="Load a repository">
@@ -129,7 +130,7 @@
 </main>
 
 <footer>
-  <p>Built by Abdul Hanan — idea and requirements mine, built with AI-assisted development, every feature tested by me. Still learning, shipping one real tool at a time.</p>
+  <p>Built by Abdul Hanan — idea and requirements mine, built with AI-assisted development, every feature tested by me. Still learning, shipping one real tool at a time. · GitCinema v1.2</p>
 </footer>
 
 <script src="app.js"></script>
