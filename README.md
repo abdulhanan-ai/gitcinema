@@ -2,16 +2,17 @@
 
 **Your GitHub repo, as a movie.**
 
+[![▶ Live Demo — try GitCinema now](https://img.shields.io/badge/%E2%96%B6_Live_Demo-Try_GitCinema_Now-7c3aed?style=for-the-badge)](https://abdulhanan-ai.github.io/gitcinema/)
+
+![GitCinema in action — the DocuKit repo growing commit by commit](preview.gif)
+
+*Above: a real export — the DocuKit repo growing along its commit timeline.
+[Make your own in one click →](https://abdulhanan-ai.github.io/gitcinema/)*
+
 Paste any public GitHub repo URL and watch it grow as a glowing animated
 tree — folders and files spawn along the commit timeline, coloured by
 programming language, with a live HUD of stars, files and language breakdown.
 Then export it as a video for LinkedIn, YouTube or Reels.
-
-![GitCinema preview](preview.png)
-
-## Live demo
-
-https://abdulhanan-ai.github.io/gitcinema/
 
 ## Features
 
@@ -24,8 +25,10 @@ https://abdulhanan-ai.github.io/gitcinema/
 - **Aspect ratios** — 16:9 for LinkedIn/YouTube, 9:16 for Reels/Shorts
 - **Playback controls** — play/pause, timeline scrubber, 1×/2×/5× speed
 - **One-click video export** — recorded in your browser with
-  `canvas.captureStream` + `MediaRecorder`; MP4 when the browser supports it,
-  otherwise WebM (the tool tells you which one you got)
+  `canvas.captureStream` + `MediaRecorder` at a tuned bitrate, so a 16-second
+  export lands around 3–5 MB: crisp, and fast to share on mobile/WhatsApp.
+  MP4 when the browser supports it, otherwise WebM (the tool tells you which
+  one you got, with the exact size)
 - **Local folder mode** — private repo or API limit hit? Drop a project
   folder in; files are read locally and never uploaded
 - **Optional soft sound** — subtle spawn blips via Web Audio, off by default

@@ -222,6 +222,13 @@ function pickMimeType(isSupported) {
   return "";
 }
 
+/* v1.1: tuned so a 16s export lands around 3–5 MB (crisp, fast to share)
+   instead of the old 9 Mbps (~15 MB). Same pixel count both aspects;
+   portrait gets slightly less since its HUD text area is narrower. */
+function pickVideoBitrate(aspect) {
+  return aspect === "9:16" ? 2200000 : 2500000;
+}
+
 function formatCount(n) {
   if (n == null || isNaN(n)) return "–";
   if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
@@ -237,7 +244,7 @@ function truncate(s, max) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     parseRepoUrl, languageForPath, colorForLanguage, buildTree, clusterTree,
-    layoutTree, scheduleSpawns, commitAtProgress, pickMimeType, formatCount,
+    layoutTree, scheduleSpawns, commitAtProgress, pickMimeType, pickVideoBitrate, formatCount,
     truncate, countNodes, countFiles, dataFromApi, DURATION, MAX_NODES
   };
 }
@@ -727,9 +734,10 @@ async function exportVideo() {
   const stream = canvas.captureStream(60);
   let recorder;
   try {
+    const videoBitsPerSecond = pickVideoBitrate(state.aspect);
     recorder = new MediaRecorder(stream, mime
-      ? { mimeType: mime, videoBitsPerSecond: 9000000 }
-      : { videoBitsPerSecond: 9000000 });
+      ? { mimeType: mime, videoBitsPerSecond }
+      : { videoBitsPerSecond });
   } catch (e) {
     setStatus("Could not start the recorder in this browser. Try Chrome or Edge.", "err");
     return;
